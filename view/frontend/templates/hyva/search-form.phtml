@@ -1,0 +1,438 @@
+<?php
+/**
+ * Copyright © Mage2Expert. All rights reserved.
+ *
+ * Hyvä search form with Mage2Expert Ajax Search suggestions.
+ *
+ * Same markup and behaviour as Hyvä's Magento_Theme::html/header/search-form.phtml, plus a results
+ * panel that renders the rows the base module adds to search/ajax/suggest: search terms, products
+ * (image, name, SKU, price, Add to Cart), "View all results" and "No results". Rows are built with
+ * DOM methods (textContent only), so the component works with Hyvä's strict CSP.
+ *
+ * @var \Magento\Framework\View\Element\Template $block
+ * @var \Magento\Framework\Escaper $escaper
+ * @var \Hyva\Theme\Model\ViewModelRegistry $viewModels
+ * @var \Hyva\Theme\ViewModel\HyvaCsp $hyvaCsp
+ */
+
+declare(strict_types=1);
+
+use Hyva\Theme\ViewModel\LucideIcons;
+use Mage2Expert\AjaxSearch\ViewModel\ConfigProvider;
+use Magento\Search\Helper\Data as SearchHelper;
+use Magento\Search\ViewModel\ConfigProvider as SearchConfig;
+
+// phpcs:disable Magento2.Templates.ThisInTemplate.FoundThis
+// phpcs:disable Magento2.Templates.ThisInTemplate.FoundHelper
+
+/** @var LucideIcons $lucideIcons */
+$lucideIcons = $viewModels->require(LucideIcons::class);
+
+/** @var SearchHelper $helper */
+$helper = $this->helper(SearchHelper::class);
+
+/** @var SearchConfig $searchConfig */
+$searchConfig = $viewModels->require(SearchConfig::class);
+
+/** @var ConfigProvider $ajaxSearchConfig */
+$ajaxSearchConfig = $block->getData('ajax_search_config');
+$suggestionsAllowed = $searchConfig->isSuggestionsAllowed();
+$minQueryLength = (int) $helper->getMinQueryLength();
+?>
+<div class="mage2expert-ajax-search container py-2 mx-auto text-black"
+     x-data="mage2expertAjaxSearch"
+     x-on:click.outside="close"
+     x-on:keydown.escape="closeAndFocus"
+     data-config="<?= $escaper->escapeHtmlAttr($ajaxSearchConfig->getConfigJson()) ?>"
+     data-suggestions="<?= $suggestionsAllowed ? '1' : '0' ?>"
+     data-suggest-url="<?= $escaper->escapeUrl($block->getUrl('search/ajax/suggest')) ?>"
+     data-min-query-length="<?= (int) $minQueryLength ?>"
+     data-min-length-message="<?= $escaper->escapeHtmlAttr(
+         __('Minimum Search query length is %1', $minQueryLength)
+     ) ?>"
+     data-add-to-cart-label="<?= $escaper->escapeHtmlAttr(__('Add to Cart')) ?>"
+     data-results-label="<?= $escaper->escapeHtmlAttr(__('%1 suggestions available.', '%1')) ?>"
+>
+    <search title="<?= $escaper->escapeHtmlAttr(__('Store')) ?>" role="search">
+        <form
+            id="search_mini_form"
+            class="form minisearch input-group"
+            action="<?= $escaper->escapeUrl($helper->getResultUrl()) ?>"
+            method="get"
+            x-on:submit.prevent="search"
+            x-ref="form"
+        >
+            <div class="input-group relative grow">
+                <input
+                    id="search"
+                    x-ref="searchInput"
+                    type="search"
+                    autocomplete="off"
+                    name="<?= $escaper->escapeHtmlAttr($helper->getQueryParamName()) ?>"
+                    value="<?= /** @noEscape */ $helper->getEscapedQueryText() ?>"
+                    placeholder="<?= $escaper->escapeHtmlAttr(__('Search entire store here...')) ?>"
+                    maxlength="<?= $escaper->escapeHtmlAttr($helper->getMaxQueryLength()) ?>"
+                    class="form-input grow"
+                    aria-controls="mage2expert-ajax-search-results"
+                    aria-expanded="false"
+                    x-on:search-open.window.debounce.10="focusAfterOpen"
+                    x-on:input="onInput"
+                    x-on:focus="onFocus"
+                    x-on:keydown.arrow-down.prevent="focusFirstResult"
+                >
+                <label class="sr-only" for="search">
+                    <?= $escaper->escapeHtml(__('Search')) ?>
+                </label>
+                <kbd
+                    class="absolute top-1/2 right-8 -translate-y-1/2 hidden lg:flex
+                        gap-1 bg-white text-black border border-gray-300 rounded px-1 font-sans text-sm"
+                    x-text="textShortcutModifier"
+                ></kbd>
+            </div>
+            <button
+                type="submit"
+                class="btn btn-primary p-2.5 rounded-s-none shrink-0"
+                title="<?= $escaper->escapeHtmlAttr(__('Search')) ?>"
+                aria-label="<?= $escaper->escapeHtmlAttr(__('Search')) ?>"
+            >
+                <?= $lucideIcons->searchHtml('', 20, 20, ['aria-hidden' => 'true']); ?>
+            </button>
+        </form>
+    </search>
+
+    <nav id="mage2expert-ajax-search-results"
+         class="mage2expert-ajax-search__panel mt-1 bg-white border border-gray-300 rounded-md shadow-lg
+                max-h-[70vh] overflow-y-auto"
+         aria-label="<?= $escaper->escapeHtmlAttr(__('Search Suggestions')) ?>"
+         x-ref="panel"
+         x-on:keydown="onResultsKeydown"
+         hidden
+    >
+        <ul x-ref="list" class="mage2expert-ajax-search__list"></ul>
+    </nav>
+    <p class="sr-only" role="status" aria-live="polite" x-ref="status"></p>
+</div>
+<script>
+    function mage2expertAjaxSearchInit() {
+        const LAYOUTS = {
+            list: {
+                list: 'flex flex-col divide-y divide-gray-200',
+                product: 'flex items-center gap-3 p-2 hover:bg-gray-50 focus-within:bg-gray-50',
+                link: 'flex items-center gap-3 grow min-w-0',
+                image: 'w-14 h-14 object-contain shrink-0',
+                info: 'flex flex-col min-w-0',
+                showImage: true,
+                showSku: true,
+                showCart: true
+            },
+            grid: {
+                list: 'grid grid-cols-2 sm:grid-cols-3 gap-2 p-2',
+                product: 'flex flex-col gap-2 p-2 border border-gray-200 rounded-md hover:shadow-md',
+                link: 'flex flex-col items-center gap-2 text-center grow',
+                image: 'w-24 h-24 object-contain',
+                info: 'flex flex-col items-center min-w-0',
+                showImage: true,
+                showSku: true,
+                showCart: true,
+                fullRow: 'col-span-full'
+            },
+            compact: {
+                list: 'flex flex-col divide-y divide-gray-200',
+                product: 'flex items-center gap-2 px-3 py-1.5 hover:bg-gray-50 focus-within:bg-gray-50',
+                link: 'flex items-baseline justify-between gap-3 grow min-w-0',
+                image: '',
+                info: 'flex items-baseline justify-between gap-3 grow min-w-0',
+                showImage: false,
+                showSku: false,
+                showCart: false
+            },
+            card: {
+                list: 'flex flex-col gap-2 p-2 bg-gray-50',
+                product: 'flex items-center gap-3 p-3 bg-white border border-gray-200 rounded-md shadow-sm',
+                link: 'flex items-center gap-3 grow min-w-0',
+                image: 'w-16 h-16 object-contain shrink-0',
+                info: 'flex flex-col min-w-0',
+                showImage: true,
+                showSku: true,
+                showCart: true
+            }
+        };
+        const ROW_CLASS = 'flex justify-between items-center gap-2 w-full px-3 py-2 text-left '
+            + 'hover:bg-gray-100 focus:bg-gray-100';
+
+        Alpine.data('mage2expertAjaxSearch', () => ({
+            config: {},
+            timer: null,
+            controller: null,
+            lastTerm: '',
+            hasResults: false,
+
+            init() {
+                try {
+                    this.config = JSON.parse(this.$root.dataset.config || '{}');
+                } catch (error) {
+                    this.config = {};
+                }
+                this.layout = LAYOUTS[this.config.layout] || LAYOUTS.list;
+                this.minChars = parseInt(this.config.minChars, 10)
+                    || parseInt(this.$root.dataset.minQueryLength, 10) || 1;
+                this.delay = Math.max(0, parseInt(this.config.searchDelay, 10) || 0);
+                this.suggestionsAllowed = this.$root.dataset.suggestions === '1';
+            },
+
+            // --- Hyvä search form behaviour -------------------------------------------------------
+            search() {
+                const input = this.$refs.searchInput;
+                const minLength = parseInt(this.$root.dataset.minQueryLength, 10) || 1;
+                if (input.value.length < minLength) {
+                    input.setCustomValidity(this.$root.dataset.minLengthMessage);
+                    input.reportValidity();
+                    return;
+                }
+                input.setCustomValidity('');
+                this.$refs.form.submit();
+            },
+            searchTerm(term) {
+                this.$refs.searchInput.value = term;
+                this.search();
+            },
+            focusAfterOpen() {
+                this.$el.focus();
+                this.$el.select();
+            },
+            isMac: /Mac|iPod|iPhone|iPad/.test(navigator.platform),
+            textShortcutModifier() {
+                return this.isMac ? '⌘ K' : 'Ctrl+K';
+            },
+
+            // --- Suggestions -----------------------------------------------------------------------
+            onInput() {
+                const input = this.$refs.searchInput;
+                input.setCustomValidity('');
+                if (!this.suggestionsAllowed) {
+                    return;
+                }
+                clearTimeout(this.timer);
+                const term = input.value.trim();
+                if (term.length < this.minChars) {
+                    this.abort();
+                    this.lastTerm = '';
+                    this.close();
+                    return;
+                }
+                this.timer = setTimeout(() => this.fetchSuggestions(term), this.delay);
+            },
+            onFocus() {
+                const term = this.$refs.searchInput.value.trim();
+                if (this.hasResults && term === this.lastTerm) {
+                    this.open();
+                } else if (term.length >= this.minChars) {
+                    this.onInput();
+                }
+            },
+            abort() {
+                if (this.controller) {
+                    this.controller.abort();
+                    this.controller = null;
+                }
+            },
+            fetchSuggestions(term) {
+                this.abort();
+                this.controller = new AbortController();
+                this.lastTerm = term;
+                if (this.config.loadingText) {
+                    this.renderMessage(this.config.loadingText, 'mage2expert-ajax-search__loading');
+                    this.open();
+                }
+                const url = new URL(this.$root.dataset.suggestUrl);
+                url.searchParams.set('q', term);
+                fetch(url, {
+                    headers: {'X-Requested-With': 'XMLHttpRequest'},
+                    signal: this.controller.signal
+                })
+                    .then((response) => response.json())
+                    .then((rows) => this.render(Array.isArray(rows) ? rows : []))
+                    .catch((error) => {
+                        if (error.name !== 'AbortError') {
+                            this.close();
+                        }
+                    });
+            },
+
+            // --- Rendering (DOM methods only) ------------------------------------------------------
+            el(tag, className, text) {
+                const node = document.createElement(tag);
+                if (className) {
+                    node.className = className;
+                }
+                if (text !== undefined && text !== null && text !== '') {
+                    node.textContent = String(text);
+                }
+                return node;
+            },
+            render(rows) {
+                const list = this.$refs.list;
+                list.replaceChildren();
+                list.className = 'mage2expert-ajax-search__list ' + this.layout.list;
+                this.hasResults = rows.length > 0;
+
+                if (!rows.length) {
+                    this.close();
+                    return;
+                }
+
+                rows.forEach((row) => {
+                    if (row.type === 'product') {
+                        list.appendChild(this.renderProduct(row));
+                    } else if (row.type === 'view_all') {
+                        list.appendChild(this.renderViewAll(row));
+                    } else if (row.type === 'no_results') {
+                        list.appendChild(this.renderInfo(row.title || this.config.noResultsText));
+                    } else {
+                        list.appendChild(this.renderTerm(row));
+                    }
+                });
+
+                const count = rows.filter((row) => row.type !== 'no_results' && row.type !== 'view_all').length;
+                this.$refs.status.textContent = count
+                    ? this.$root.dataset.resultsLabel.replace('%1', count)
+                    : (this.config.noResultsText || '');
+                this.open();
+            },
+            renderMessage(text, className) {
+                const list = this.$refs.list;
+                list.replaceChildren();
+                list.className = 'mage2expert-ajax-search__list';
+                list.appendChild(this.renderInfo(text, className));
+            },
+            renderInfo(text, className) {
+                const item = this.el('li', (className || '') + ' px-3 py-2 text-gray-600 '
+                    + (this.layout.fullRow || ''));
+                item.textContent = text;
+                return item;
+            },
+            renderTerm(row) {
+                const item = this.el('li', 'mage2expert-ajax-search__term ' + (this.layout.fullRow || ''));
+                const button = this.el('button', ROW_CLASS + ' bg-white');
+                button.type = 'button';
+                button.dataset.result = 'term';
+                button.appendChild(this.el('span', '', row.title));
+                if (row.num_results !== undefined && row.num_results !== null) {
+                    button.appendChild(this.el('span', 'text-sm text-gray-500', row.num_results));
+                }
+                button.addEventListener('click', () => this.searchTerm(row.title));
+                item.appendChild(button);
+                return item;
+            },
+            renderProduct(row) {
+                const layout = this.layout;
+                const item = this.el('li', 'mage2expert-ajax-search__product ' + layout.product);
+                const link = this.el('a', 'mage2expert-ajax-search__product-link ' + layout.link);
+                link.href = row.url;
+                link.dataset.result = 'product';
+
+                if (layout.showImage && row.image) {
+                    const image = this.el('img', layout.image);
+                    image.src = row.image;
+                    image.alt = '';
+                    image.loading = 'lazy';
+                    image.width = 96;
+                    image.height = 96;
+                    link.appendChild(image);
+                }
+
+                const info = this.el('span', layout.info);
+                info.appendChild(this.el('span', 'font-medium text-gray-900 line-clamp-2', row.title));
+                if (layout.showSku && row.sku) {
+                    info.appendChild(this.el('span', 'text-xs text-gray-500', row.sku));
+                }
+                if (row.price) {
+                    info.appendChild(this.el('span', 'text-sm font-semibold text-primary', row.price));
+                }
+                link.appendChild(info);
+                item.appendChild(link);
+
+                if (layout.showCart && row.add_to_cart_url) {
+                    item.appendChild(this.renderAddToCart(row));
+                }
+                return item;
+            },
+            renderAddToCart(row) {
+                const form = this.el('form', 'mage2expert-ajax-search__cart shrink-0');
+                // The suggest response encodes its own URL as "uenc" (the return address); post the
+                // current page's instead, so the shopper returns here after adding to cart.
+                form.action = row.add_to_cart_url.replace(/\/uenc\/[^/]+/, '');
+                form.method = 'post';
+                [['product', row.product_id], ['form_key', hyva.getFormKey()], ['uenc', hyva.getUenc()]]
+                    .forEach(([name, value]) => {
+                        const input = this.el('input');
+                        input.type = 'hidden';
+                        input.name = name;
+                        input.value = value;
+                        form.appendChild(input);
+                    });
+                const label = this.$root.dataset.addToCartLabel;
+                const button = this.el('button', 'btn btn-primary px-3 py-1.5 text-sm', label);
+                button.type = 'submit';
+                button.setAttribute('aria-label', label + ': ' + row.title);
+                form.appendChild(button);
+                return form;
+            },
+            renderViewAll(row) {
+                const item = this.el('li', 'mage2expert-ajax-search__view-all ' + (this.layout.fullRow || ''));
+                const link = this.el('a', ROW_CLASS + ' justify-center font-semibold text-primary', row.title);
+                link.href = row.url;
+                link.dataset.result = 'view_all';
+                item.appendChild(link);
+                return item;
+            },
+
+            // --- Panel state and keyboard ----------------------------------------------------------
+            open() {
+                this.$refs.panel.hidden = false;
+                this.$refs.searchInput.setAttribute('aria-expanded', 'true');
+            },
+            close() {
+                this.$refs.panel.hidden = true;
+                this.$refs.searchInput.setAttribute('aria-expanded', 'false');
+            },
+            closeAndFocus() {
+                if (!this.$refs.panel.hidden) {
+                    this.close();
+                    this.$refs.searchInput.focus();
+                }
+            },
+            results() {
+                return Array.from(this.$refs.list.querySelectorAll('[data-result]'));
+            },
+            focusFirstResult() {
+                const results = this.results();
+                if (!this.$refs.panel.hidden && results.length) {
+                    results[0].focus();
+                }
+            },
+            onResultsKeydown(event) {
+                const keyEvent = event || this.$event;
+                if (keyEvent.key !== 'ArrowDown' && keyEvent.key !== 'ArrowUp') {
+                    return;
+                }
+                const results = this.results();
+                const index = results.indexOf(document.activeElement);
+                if (index === -1) {
+                    return;
+                }
+                keyEvent.preventDefault();
+                if (keyEvent.key === 'ArrowUp' && index === 0) {
+                    this.$refs.searchInput.focus();
+                    return;
+                }
+                const next = keyEvent.key === 'ArrowDown'
+                    ? Math.min(index + 1, results.length - 1)
+                    : index - 1;
+                results[next].focus();
+            }
+        }));
+    }
+    window.addEventListener('alpine:init', mage2expertAjaxSearchInit, {once: true});
+</script>
+<?php $hyvaCsp->registerInlineScript() ?>

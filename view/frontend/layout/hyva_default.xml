@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!--
+/**
+ * Copyright © Mage2Expert. All rights reserved.
+ */
+-->
+<page xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:noNamespaceSchemaLocation="urn:magento:framework:View/Layout/etc/page_configuration.xsd">
+    <body>
+        <!-- The base module configures Luma's RequireJS quick-search widget, which Hyvä does not load -->
+        <referenceBlock name="mage2expert.ajaxsearch.config" remove="true"/>
+
+        <!-- Replace Hyvä's search form with one that renders the rich suggestion rows (only when enabled) -->
+        <referenceBlock name="header-search">
+            <arguments>
+                <argument name="ajax_search_config" xsi:type="object">Mage2Expert\AjaxSearch\ViewModel\ConfigProvider</argument>
+            </arguments>
+            <action method="setTemplate" ifconfig="mage2expert_ajaxsearch/general/enabled">
+                <argument name="template" xsi:type="string">Mage2Expert_HyvaCompatAjaxSearch::hyva/search-form.phtml</argument>
+            </action>
+        </referenceBlock>
+    </body>
+</page>
